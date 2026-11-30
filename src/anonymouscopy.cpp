@@ -82,6 +82,13 @@ void AnonymousCopy::setKeepDescriptions(bool keep) {
     plan();
 }
 
+void AnonymousCopy::setDropDates(bool drop) {
+    if (drop == m_options.dropDates || (m_stage != Planning && m_stage != Planned))
+        return;
+    m_options.dropDates = drop;
+    plan();
+}
+
 void AnonymousCopy::plan() {
     if (m_cancel)
         *m_cancel = true;

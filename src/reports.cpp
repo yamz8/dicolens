@@ -50,7 +50,12 @@ QString units(const DicomFile &file, const QList<DicomElement> &measured) {
 namespace Reports {
 
 bool isPdf(const DicomFile &file) {
-    return file.first(Tag::SopClass) == PdfClass || file.has(Tag::EncapsulatedDocument);
+    if (file.first(Tag::SopClass) == PdfClass)
+        return true;
+    // Encapsulated Document is also a CDA, an STL, or a mesh. Only a PDF
+    // MIME type makes one of those a report to open.
+    const QString mime = file.first(Tag::DocumentMimeType).trimmed().toLower();
+    return mime == "application/pdf" || mime.startsWith("application/pdf;");
 }
 
 bool isStructured(const DicomFile &file) {

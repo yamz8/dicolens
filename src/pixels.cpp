@@ -68,6 +68,21 @@ void ybrToRgb(int y, int cb, int cr, uchar *out) {
     out[2] = clamp8(y + 1.772 * (cb - 128));
 }
 
+// YBR_PARTIAL: studio range, black at 16 and white at 235. PS3.3 C.7.6.3.1.2.
+void ybrPartialToRgb(int y, int cb, int cr, uchar *out) {
+    const double yy = 1.1644 * (y - 16);
+    out[0] = clamp8(yy + 1.5960 * (cr - 128));
+    out[1] = clamp8(yy - 0.3918 * (cb - 128) - 0.8130 * (cr - 128));
+    out[2] = clamp8(yy + 2.0172 * (cb - 128));
+}
+
+void ybr(const QString &photometric, int y, int cb, int cr, uchar *out) {
+    if (photometric.contains("PARTIAL"))
+        ybrPartialToRgb(y, cb, cr, out);
+    else
+        ybrToRgb(y, cb, cr, out);
+}
+
 // Palette colour: stored values index three lookup tables.
 Frame applyPalette(const Frame &indices, const DicomFile &file) {
     QList<QList<double>> descriptors;
@@ -104,7 +119,9 @@ Frame applyPalette(const Frame &indices, const DicomFile &file) {
                 if (bits <= 8 && t.size() >= entries)
                     v = uchar(t[i]);
                 else if (2 * i + 1 < t.size())
-                    v = qFromLittleEndian<quint16>(t.constData() + 2 * i) >> 8;
+                    v = (file.littleEndian() ? qFromLittleEndian<quint16>(t.constData() + 2 * i)
+                                             : qFromBigEndian<quint16>(t.constData() + 2 * i))
+                        >> 8;
                 line[3 * x + c] = uchar(v);
             }
         }
@@ -353,11 +370,17 @@ Frame decodeLossless(const QByteArray &codestream, const ImageFormat &format) {
     if (frame.color.isNull())
         return tooBig(jpeg.width, jpeg.height);
     const int down = std::max(0, jpeg.precision - 8);
+    const bool ybrFull = format.photometric.startsWith("YBR");
     for (int y = 0; y < jpeg.height; ++y) {
         uchar *line = frame.color.scanLine(y);
-        for (int x = 0; x < jpeg.width; ++x)
-            for (int c = 0; c < 3; ++c)
-                line[3 * x + c] = uchar(std::min(255, samples[(qint64(y) * jpeg.width + x) * jpeg.components + c] >> down));
+        for (int x = 0; x < jpeg.width; ++x) {
+            const quint16 *s = samples + (qint64(y) * jpeg.width + x) * jpeg.components;
+            if (ybrFull)
+                ybr(format.photometric, s[0] >> down, s[1] >> down, s[2] >> down, line + 3 * x);
+            else
+                for (int c = 0; c < 3; ++c)
+                    line[3 * x + c] = uchar(std::min(255, s[c] >> down));
+        }
     }
     return frame;
 }
@@ -397,10 +420,32 @@ ImageFormat ImageFormat::from(const DicomFile &file, int frame) {
     f.photometric = file.first(Tag::Photometric).toUpper();
     if (f.photometric.isEmpty())
         f.photometric = f.samples > 1 ? "RGB" : "MONOCHROME2";
-    const auto slope = file.numbers(file.find(Tag::RescaleSlope, frame));
+    const DicomElement *slopeElement = file.find(Tag::RescaleSlope, frame);
+    const auto slope = file.numbers(slopeElement);
     const auto intercept = file.numbers(file.find(Tag::RescaleIntercept, frame));
-    f.slope = slope.isEmpty() || slope.first() == 0 ? 1 : slope.first();
+    // An explicit 0 is a flat image at the intercept. Only a missing slope is 1.
+    f.slope = slope.isEmpty() ? 1 : slope.first();
     f.intercept = intercept.isEmpty() ? 0 : intercept.first();
+    // No rescale, but a real-world mapping: enhanced PET often puts the
+    // units there instead of Rescale Slope.
+    if (!slopeElement) {
+        if (const DicomElement *rw = file.find(0x00409096, frame); rw && !rw->items.isEmpty()) {
+            double rwSlope = 1, rwIntercept = 0;
+            bool have = false;
+            for (const auto &e : rw->items.first()) {
+                if (e.tag == 0x00409225 && !file.numbers(&e).isEmpty()) {
+                    rwSlope = file.numbers(&e).first();
+                    have = true;
+                } else if (e.tag == 0x00409224 && !file.numbers(&e).isEmpty()) {
+                    rwIntercept = file.numbers(&e).first();
+                }
+            }
+            if (have && std::isfinite(rwSlope) && std::isfinite(rwIntercept)) {
+                f.slope = rwSlope;
+                f.intercept = rwIntercept;
+            }
+        }
+    }
     // A rescale is a file's word too, and may be "nan", or so steep that
     // stored values come out past what a number holds: every one of them, 32
     // bits wide at most and summed over a slab, has to stay a number, or
@@ -498,6 +543,24 @@ QImage render(const Frame &frame, double center, double width, bool invert) {
         QImage image = frame.color;
         if (invert)
             image.invertPixels();
+        return image;
+    }
+
+    const bool fileWindow = std::abs(center - frame.windowCenter) < 1e-3 && std::abs(width - frame.windowWidth) < 1e-3;
+    if (fileWindow && frame.voiLut.size() == 65536) {
+        const bool flip = frame.inverted != invert;
+        QImage image(frame.width, frame.height, QImage::Format_Grayscale8);
+        if (image.isNull())
+            return {};
+        const quint16 *src = frame.mono.constData();
+        for (int y = 0; y < frame.height; ++y) {
+            uchar *line = image.scanLine(y);
+            const quint16 *row = src + qint64(y) * frame.width;
+            for (int x = 0; x < frame.width; ++x) {
+                const uchar g = frame.voiLut[row[x]];
+                line[x] = flip ? 255 - g : g;
+            }
+        }
         return image;
     }
 
@@ -624,14 +687,14 @@ Frame convertNative(const uchar *data, qint64 size, const ImageFormat &f) {
             uchar *line = frame.color.scanLine(y);
             for (int x = 0; x < f.columns; x += 2) {
                 const uchar *q = data + y * rowBytes + x * 2;
-                ybrToRgb(q[0], q[2], q[3], line + 3 * x);
+                ybr(f.photometric, q[0], q[2], q[3], line + 3 * x);
                 if (x + 1 < f.columns)
-                    ybrToRgb(q[1], q[2], q[3], line + 3 * (x + 1));
+                    ybr(f.photometric, q[1], q[2], q[3], line + 3 * (x + 1));
             }
         }
         return frame;
     }
-    const bool ybr = f.photometric.startsWith("YBR");
+    const bool ybrColour = f.photometric.startsWith("YBR_FULL") || f.photometric.startsWith("YBR_PARTIAL");
     const int down = std::max(0, std::clamp(f.bitsStored, 8, 16) - 8);
     auto sample = [&](qint64 pixel, int s) -> int {
         const qint64 i = f.planar == 1 ? s * pixels + pixel : pixel * 3 + s;
@@ -643,8 +706,8 @@ Frame convertNative(const uchar *data, qint64 size, const ImageFormat &f) {
         uchar *line = frame.color.scanLine(y);
         for (int x = 0; x < f.columns; ++x) {
             const qint64 p = qint64(y) * f.columns + x;
-            if (ybr)
-                ybrToRgb(sample(p, 0), sample(p, 1), sample(p, 2), line + 3 * x);
+            if (ybrColour)
+                ybr(f.photometric, sample(p, 0), sample(p, 1), sample(p, 2), line + 3 * x);
             else
                 for (int s = 0; s < 3; ++s)
                     line[3 * x + s] = uchar(sample(p, s));
@@ -688,12 +751,17 @@ QByteArray decodeRle(const QByteArray &data, const ImageFormat &f, QString *erro
                 o[(sample * pixels + n) * bytes + byte] = v;
             ++n;
         };
-        while (i < std::min<qint64>(end, data.size()) && n < pixels) {
+        const qint64 stop = std::min<qint64>(end, data.size());
+        while (i < stop && n < pixels) {
             const int header = qint8(p[i++]);
             if (header >= 0) {
-                for (int k = 0; k <= header && i < data.size(); ++k)
+                if (i + header >= stop)
+                    return fail(QT_TRANSLATE_NOOP("dicolens", "The image data is cut short"));
+                for (int k = 0; k <= header; ++k)
                     put(p[i++]);
-            } else if (header != -128 && i < data.size()) {
+            } else if (header != -128) {
+                if (i >= stop)
+                    return fail(QT_TRANSLATE_NOOP("dicolens", "The image data is cut short"));
                 const uchar v = p[i++];
                 for (int k = 0; k < 1 - header; ++k)
                     put(v);
@@ -791,9 +859,11 @@ Frame decodeFrame(const DicomFile &file, int frameIndex, const QList<QByteArray>
             ImageFormat planar = f;
             planar.planar = 1;
             planar.littleEndian = true;
-            // RLE colour is stored as RGB even when the header says YBR.
-            if (planar.photometric.startsWith("YBR"))
-                planar.photometric = "RGB";
+            // RLE keeps the photometric the header names. YBR_FULL is Y, Cb, Cr
+            // by plane; rewriting it as RGB paints chroma as red and blue.
+            // 4:2:2 is not an RLE photometric.
+            if (planar.photometric.contains("422"))
+                return failed(QT_TRANSLATE_NOOP("dicolens", "This image's pixel format isn't supported"), planar.photometric);
             frame = convertNative(reinterpret_cast<const uchar *>(planes.constData()), planes.size(), planar);
         } else if (uid == "1.2.840.10008.1.2.4.57" || uid == "1.2.840.10008.1.2.4.70") {
             frame = decodeLossless(codestream, f);
@@ -809,6 +879,68 @@ Frame decodeFrame(const DicomFile &file, int frameIndex, const QList<QByteArray>
     if (!frame.error.isEmpty())
         return frame;
     if (!frame.isColor()) {
+        // A modality LUT stands in for a missing rescale. Its output is the
+        // value, stored as itself.
+        if (!file.find(Tag::RescaleSlope, frameIndex)) {
+            if (const DicomElement *seq = file.find(0x00283000, frameIndex); seq && !seq->items.isEmpty() && !frame.mono.isEmpty()) {
+                const DicomElement *descriptor = nullptr, *data = nullptr;
+                for (const auto &e : seq->items.first()) {
+                    if (e.tag == Tag::LutDescriptor)
+                        descriptor = &e;
+                    else if (e.tag == 0x00283006)
+                        data = &e;
+                }
+                const auto described = file.numbers(descriptor);
+                if (descriptor && data && described.size() >= 2 && !data->value.isEmpty()) {
+                    const int entries = described[0] == 0 ? 65536 : std::clamp(toInt(described[0]), 1, 65536);
+                    const int first = toInt(described[1]);
+                    auto mapped = [&](int index) {
+                        index = std::clamp(index, 0, entries - 1);
+                        if (data->value.size() >= (index + 1) * 2)
+                            return int(file.littleEndian() ? qFromLittleEndian<quint16>(data->value.constData() + index * 2)
+                                                           : qFromBigEndian<quint16>(data->value.constData() + index * 2));
+                        return int(uchar(data->value[std::min(index, int(data->value.size()) - 1)]));
+                    };
+                    for (quint16 &raw : frame.mono) {
+                        const int stored = frame.isSigned ? int(qint16(raw)) : int(raw);
+                        raw = quint16(mapped(stored - first));
+                    }
+                    frame.isSigned = false;
+                    frame.slope = 1;
+                    frame.intercept = 0;
+                }
+            }
+        }
+        if (const DicomElement *voi = file.find(Tag::VoiLutSequence, frameIndex); voi && !voi->items.isEmpty()) {
+            const DicomElement *descriptor = nullptr, *data = nullptr;
+            for (const auto &e : voi->items.first()) {
+                if (e.tag == Tag::LutDescriptor)
+                    descriptor = &e;
+                else if (e.tag == 0x00283006)
+                    data = &e;
+            }
+            const auto described = file.numbers(descriptor);
+            if (descriptor && data && described.size() >= 3 && !data->value.isEmpty()) {
+                const int entries = described[0] == 0 ? 65536 : std::clamp(toInt(described[0]), 1, 65536);
+                const int first = toInt(described[1]);
+                const int bits = std::clamp(toInt(described[2]), 1, 16);
+                const int down = std::max(0, bits - 8);
+                QVector<quint8> table(65536);
+                for (int k = 0; k < 65536; ++k) {
+                    const int stored = frame.isSigned ? int(qint16(quint16(k))) : k;
+                    const int index = std::clamp(int(std::lround(stored * frame.slope + frame.intercept)) - first, 0, entries - 1);
+                    int raw = 0;
+                    if (bits <= 8 && index < data->value.size())
+                        raw = uchar(data->value[index]);
+                    else if (data->value.size() >= (index + 1) * 2)
+                        raw = int(file.littleEndian() ? qFromLittleEndian<quint16>(data->value.constData() + index * 2)
+                                                      : qFromBigEndian<quint16>(data->value.constData() + index * 2))
+                              >> down;
+                    table[k] = uchar(std::clamp(raw, 0, 255));
+                }
+                frame.voiLut = table;
+            }
+        }
         // A presentation LUT can say the image is meant to be seen inverted.
         if (file.first(Tag::PresentationLutShape).toUpper() == "INVERSE")
             frame.inverted = !frame.inverted;

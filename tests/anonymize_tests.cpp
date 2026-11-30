@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1633,6 +1634,27 @@ private slots:
         QVERIFY(p);
         QCOMPARE(p->exitCode(), 1);
         QCOMPARE(QDir(out.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), before);
+    }
+
+    void warnsWhenUltrasoundClaimsNoBurnedInText() {
+        Writer us;
+        us.add(Tag::Modality, "CS", "US").add(0x00280301, "CS", "NO");
+        QVERIFY(Anonymize::mayShowDetails(DicomFile::parse(us.file(ExplicitLE))));
+        Writer ct;
+        ct.add(Tag::Modality, "CS", "CT").add(0x00280301, "CS", "NO");
+        QVERIFY(!Anonymize::mayShowDetails(DicomFile::parse(ct.file(ExplicitLE))));
+    }
+
+    void dropsDatesAndUrlsWhenAsked() {
+        Writer w = janeDoe(true, "1.2.7.90");
+        w.add(0x00081190, "UR", "https://pacs.example/studies/1.2.7.90").pixels(le16({1, 2, 3, 4}));
+        Anonymize::Options options;
+        options.dropDates = true;
+        const Made made = anonymized(w.file(ExplicitLE), options);
+        QVERIFY2(made.written, qPrintable(made.error));
+        QVERIFY(made.copy.first(Tag::StudyDate) != "20250101");
+        QVERIFY(!made.copy.has(0x00081190));
+        QVERIFY(!QFileInfo::exists(QFileInfo(made.path).absolutePath() + "/.partial"));
     }
 };
 

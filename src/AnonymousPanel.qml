@@ -412,6 +412,29 @@ Rectangle {
                 Para {
                     text: qsTr("Off, the copy's series have no names. On, their text is copied as it is, and a copy that names the patient there is refused.")
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Switch {
+                        objectName: "anonymousDropDates"
+                        focusPolicy: Qt.NoFocus
+                        Material.accent: theme.accent
+                        onToggled: panel.copy.dropDates = checked
+                        Binding on checked { value: panel.copy.dropDates }
+                    }
+                    Label {
+                        text: qsTr("Remove the dates")
+                        color: win.text
+                        font.bold: true
+                        horizontalAlignment: Text.AlignLeft
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                        TapHandler { onTapped: panel.copy.dropDates = !panel.copy.dropDates }
+                    }
+                }
+                Para {
+                    text: qsTr("Off, the study's dates stay, which reading a series over time needs. On, they go too: a study date plus an age in days is the birth date.")
+                }
             }
 
             // What becomes of each attribute.
@@ -535,6 +558,10 @@ Rectangle {
                            ? qsTr("It follows the table of DICOM PS3.15 %1's Basic Profile, but keeps the study, series, and protocol descriptions as they are, so the copy doesn't claim the profile. Dates and the patient's age, sex, size, and weight stay too.")
                            : qsTr("It follows DICOM PS3.15 %1, the Basic Application Level Confidentiality Profile. Dates and the patient's age, sex, size, and weight stay, as reading the scans needs them."))
                           .arg(panel.copy.edition)
+                }
+                Para {
+                    visible: !panel.copy.dropDates
+                    text: qsTr("Ethnic group, smoking, pregnancy, and the last menstrual date stay with age, sex, size, and weight. An age in days plus the study date is the birth date.")
                 }
             }
         }

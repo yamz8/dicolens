@@ -47,7 +47,7 @@ const char *Usage = R"(Usage:
   dicolens report <file | folder> [--report <n>] [--out <file.pdf>] [--json]
                                               Read a report that came with the scans: a
                                               structured report as text, or a PDF saved with --out
-  dicolens anonymize <file | folder>... --out <folder> [--keep-descriptions]
+  dicolens anonymize <file | folder>... --out <folder> [--keep-descriptions] [--drop-dates]
                   [--blackout <series>:<x>,<y>,<width>,<height>]... [--dry-run] [--json]
                                               Copy the images without the patient's name, IDs,
                                               birth date, or institution, into a new folder
@@ -491,7 +491,10 @@ int measurements(QStringList args) {
     QTextStream lines(&text);
     for (int index : chosen) {
         const Series &s = scan.series[index];
-        const auto kept = MeasureStore::instance().all(s.uid);
+        auto kept = MeasureStore::instance().all(s.storeKey());
+        // Measurements kept before size was part of the key.
+        if (kept.isEmpty() && s.storeKey() != s.uid)
+            kept = MeasureStore::instance().all(s.uid);
         if (kept.isEmpty() && seriesText.isEmpty())
             continue;
         const QString valueUnit = s.suv > 0 ? "SUV" : s.modality == "CT" ? "HU" : "";
@@ -783,6 +786,7 @@ int anonymize(QStringList args) {
     const bool dryRun = flag(args, "--dry-run");
     Anonymize::Options options;
     options.keepDescriptions = flag(args, "--keep-descriptions");
+    options.dropDates = flag(args, "--drop-dates");
     const char *regionUsage = "--blackout takes <series>:<x>,<y>,<width>,<height>, such as 2:0,0,640,48";
     QStringList regions;
     for (int i = args.indexOf("--blackout"); i >= 0; i = args.indexOf("--blackout")) {

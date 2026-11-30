@@ -5,7 +5,14 @@ void Blackouts::reset(const QList<Series> &series, const QList<Anonymize::Redraw
     for (int i = 0; i < series.size(); ++i) {
         const Series &s = series[i];
         // A series without a UID still keeps its regions while it's open.
-        m_keys << (s.uid.isEmpty() ? QStringLiteral("unnamed:%1:%2").arg(i).arg(s.slices.value(0).path) : s.uid);
+        // The same key the series list splits on, so a localizer that shares
+        // a UID with a differently sized series keeps its own regions.
+        m_keys << (s.uid.isEmpty() ? QStringLiteral("unnamed:%1:%2/%3x%4")
+                                         .arg(i)
+                                         .arg(s.slices.value(0).path)
+                                         .arg(s.columns)
+                                         .arg(s.rows)
+                                   : s.storeKey());
     }
     m_redraws = redraws;
     emit changed();

@@ -230,14 +230,17 @@ bool decodeLosslessJpeg(const QByteArray &stream, LosslessJpeg &out, QString *er
             quint16 *pixels = out.samples.data();
             Bits reader(data, size, pos + 2 + length);
             int untilRestart = restartInterval;
-            bool firstLine = true;    // Also after each restart.
+            // Samples decoded before this index belong to an earlier restart
+            // interval, and are not neighbours of this one. At the start,
+            // none have been decoded.
+            qint64 restartAt = 0;
 
             for (int y = 0; y < height; ++y) {
                 for (int x = 0; x < width; ++x) {
                     if (restartInterval && untilRestart == 0) {
                         reader.restart();
                         untilRestart = restartInterval;
-                        firstLine = true;
+                        restartAt = (qint64(y) * width + x) * n;
                     }
                     for (int c = 0; c < n; ++c) {
                         const int symbol = decodeSymbol(reader, tables[tableFor[c]]);
@@ -256,16 +259,23 @@ bool decodeLosslessJpeg(const QByteArray &stream, LosslessJpeg &out, QString *er
                         }
                         const qint64 i = (qint64(y) * width + x) * n + c;
                         // Neighbours are kept unshifted while predicting.
+                        // One from before the last restart isn't a neighbour.
                         auto at = [&](qint64 k) { return int(pixels[k]) >> pointTransform; };
+                        const int fallback = 1 << (bits - 1);
+                        const bool left = x > 0 && i - n >= restartAt;
+                        const bool up = y > 0 && i - qint64(width) * n >= restartAt;
+                        const bool upLeft = x > 0 && y > 0 && i - qint64(width) * n - n >= restartAt;
+                        const int a = left ? at(i - n) : fallback;
+                        const int b = up ? at(i - qint64(width) * n) : fallback;
+                        const int cc = upLeft ? at(i - qint64(width) * n - n) : fallback;
                         int prediction;
-                        if (firstLine && x == 0)
-                            prediction = 1 << (bits - 1);
-                        else if (firstLine)
-                            prediction = at(i - n);
-                        else if (x == 0)
-                            prediction = at(i - qint64(width) * n);
+                        if (!left && !up)
+                            prediction = fallback;
+                        else if (!up)
+                            prediction = a;
+                        else if (!left)
+                            prediction = b;
                         else {
-                            const int a = at(i - n), b = at(i - qint64(width) * n), cc = at(i - qint64(width) * n - n);
                             switch (predictor) {
                             case 1: prediction = a; break;
                             case 2: prediction = b; break;
@@ -282,7 +292,6 @@ bool decodeLosslessJpeg(const QByteArray &stream, LosslessJpeg &out, QString *er
                     if (restartInterval)
                         --untilRestart;
                 }
-                firstLine = false;
                 // Zeros read past the end decode to something, a smear of
                 // the last line's values; a picture cut short isn't one to
                 // show as if it were whole.

@@ -149,6 +149,7 @@ dicolens report <file|folder> --report 1          # a structured report as text
 dicolens report <file|folder> --out report.pdf    # or a PDF report, saved
 dicolens anonymize <file|folder|zip> --out shared/  # a copy without the patient's identity
 dicolens anonymize <file|folder|zip> --dry-run      # what such a copy would remove and keep
+dicolens anonymize <file|folder|zip> --out shared/ --drop-dates  # dates go too
 dicolens anonymize <file|folder|zip> --out shared/ --keep-descriptions --blackout 2:0,0,640,48
                                                   # keeping the series' descriptions, with the top
                                                   # of series 2's pictures blacked out

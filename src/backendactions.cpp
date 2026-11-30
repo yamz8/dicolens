@@ -96,6 +96,15 @@ QVariantList Backend::pointAt(double x, double y) const {
     return {point[0], point[1], point[2], p.frame};
 }
 
+QVariantList Backend::crossing() const {
+    const Series *s = currentSeries();
+    if (!s || !canReformat() || s->frame.isEmpty())
+        return {};
+    double point[3];
+    m_planes.crossingPoint(point);
+    return {point[0], point[1], point[2], s->frame};
+}
+
 bool Backend::goThrough(const QVariantList &point) {
     const Series *s = currentSeries();
     if (!s || point.size() != 4 || s->frame.isEmpty() || point[3].toString() != s->frame)

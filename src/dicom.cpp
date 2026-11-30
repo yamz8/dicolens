@@ -640,7 +640,8 @@ QList<QByteArray> DicomFile::splitFrames(const QByteArray &encapsulated, int fra
         return frames;
     }
     // No table and more fragments than frames: a frame starts at each JPEG
-    // start-of-image or JPEG 2000 start-of-codestream marker.
+    // start-of-image or JPEG 2000 start-of-codestream marker. Anything else
+    // is one blob: inventing a frame per fragment would split an RLE plane.
     for (const auto &f : fragments) {
         const bool starts = f.data.size() >= 2 && uchar(f.data[0]) == 0xFF &&
                             (uchar(f.data[1]) == 0xD8 || uchar(f.data[1]) == 0x4F);

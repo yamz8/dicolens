@@ -49,6 +49,9 @@ struct Frame {
     QImage overlay;               // The file's overlay planes, as an alpha mask.
     double windowCenter = 0;      // The window the file suggests, or the full range.
     double windowWidth = 0;
+    // Display bytes for every stored pattern, from a VOI LUT. Used only
+    // while the window is still the file's; a drag goes back to a linear one.
+    QVector<quint8> voiLut;
     bool hasPadding = false;      // A stored value marking pixels outside the scan.
     int padding = 0;
 

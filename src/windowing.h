@@ -38,8 +38,9 @@ public:
     // Leaves one series, keeping its window for a return, and takes up
     // the next one's; a PET starts in colour.
     void enter(int from, int to, bool pet);
-    // The first slice seen sets the window for the whole series, so
-    // scrolling doesn't flicker between each file's own.
+    // The first slice seen sets the window. A later slice whose file
+    // window differs takes over only until the user has set one, so a
+    // multi-frame series can change contrast without flickering after a drag.
     void seen(int series, double center, double width);
 
     void beginDrag();
@@ -71,6 +72,8 @@ private:
     QHash<int, State> m_series;
     // Each series' own window, which 0 goes back to after a return to it.
     QHash<int, State> m_seriesFile;
+    QHash<int, bool> m_adjustedSeries;
+    bool m_adjusted = false;
     QList<State> m_undo;
     QList<State> m_redo;
 };

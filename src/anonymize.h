@@ -40,6 +40,9 @@ struct Options {
     // so the copy then says what was kept instead of calling itself the
     // Basic Profile.
     bool keepDescriptions = false;
+    // Dates stay unless this is set. A study date plus an age in days is
+    // the birth date, so a copy that leaves the machine can drop them.
+    bool dropDates = false;
     // Rectangles to black out in every image of a series, in image pixels,
     // by the series' place in the scan, from 0. Ultrasound and screen
     // captures carry the name in the picture.

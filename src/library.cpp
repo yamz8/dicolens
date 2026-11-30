@@ -3,8 +3,10 @@
 #include <QDate>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QSet>
 #include <QPointer>
 #include <cstdlib>
+#include <limits>
 
 #include "archive.h"
 #include "picture.h"
@@ -45,7 +47,10 @@ int Library::companion(int series) const {
         if (s.studyUid == shown.studyUid || s.modality != shown.modality || s.slices.size() < 2)
             continue;
         const QDate date = QDate::fromString(s.studyDate, "yyyyMMdd");
-        const qint64 apart = when.isValid() && date.isValid() ? std::abs(date.daysTo(when)) : 0;
+        // A study with no date isn't the nearest: that would pick it over
+        // last year's, which does have one.
+        const bool dated = when.isValid() && date.isValid();
+        const qint64 apart = dated ? std::abs(date.daysTo(when)) : std::numeric_limits<qint64>::max() / 4;
         if (nearest < 0 || apart < nearest) {
             nearest = apart;
             pick = i;
@@ -114,7 +119,7 @@ void Library::open(const QStringList &paths, QObject *asker) {
         for (QString &root : roots)
             if (QFileInfo(root).isFile() && Archive::isZip(root)) {
                 QString error;
-                const QString dir = Archive::unpack(root, &error);
+                const QString dir = Archive::unpack(root, &error, cancel.get());
                 if (dir.isEmpty()) {
                     fail([error] { return tr(error.toUtf8().constData()); });
                     return;
@@ -143,7 +148,25 @@ void Library::open(const QStringList &paths, QObject *asker) {
         for (const Series &series : std::as_const(scan.series)) {
             if (*cancel)
                 return;
-            redraws << Anonymize::canRedraw(DicomFile::read(series.slices.value(0).path));
+            // One file that can't be drawn again means the series can't:
+            // a later JPEG in a series whose first file is a video would
+            // otherwise be copied with the caption still in it.
+            Anonymize::Redraw worst;
+            QSet<QString> seen;
+            for (const Slice &slice : series.slices) {
+                if (*cancel)
+                    return;
+                if (seen.contains(slice.path))
+                    continue;
+                seen.insert(slice.path);
+                const Anonymize::Redraw one = Anonymize::canRedraw(DicomFile::read(slice.path));
+                if (!one.possible()) {
+                    worst = one;
+                    break;
+                }
+                worst = one;
+            }
+            redraws << worst;
         }
         if (*cancel)
             return;
