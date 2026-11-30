@@ -58,6 +58,10 @@ QStringList Series::edgeLabels() const {
     return ::edgeLabels(orientation, orientation + 3);
 }
 
+QString Series::storeKey() const {
+    return QStringLiteral("%1/%2x%3").arg(uid.isEmpty() ? QStringLiteral("unnamed") : uid).arg(columns).arg(rows);
+}
+
 QStringList edgeLabels(const double *row, const double *column) {
     const double left[3] = {-row[0], -row[1], -row[2]};
     const double top[3] = {-column[0], -column[1], -column[2]};
@@ -66,15 +70,39 @@ QStringList edgeLabels(const double *row, const double *column) {
 
 namespace {
 
-// Seconds into the day of a DICOM time, HHMMSS.FFFFFF, or -1.
+// Seconds into the day of a DICOM time, HH, HHMM, or HHMMSS.FFFFFF, or -1.
 double seconds(QString time) {
     time = time.trimmed().remove(':');
+    if (time.size() < 2)
+        return -1;
+    bool ok = false;
+    const double h = time.mid(0, 2).toDouble(&ok);
+    if (!ok || h < 0 || h >= 24)
+        return -1;
+    if (time.size() == 2)
+        return h * 3600;
     if (time.size() < 4)
         return -1;
-    bool ok = true;
-    const double h = time.mid(0, 2).toDouble(&ok), m = time.mid(2, 2).toDouble();
-    const double s = time.size() > 4 ? time.mid(4).toDouble() : 0;
-    return ok ? h * 3600 + m * 60 + s : -1;
+    const double m = time.mid(2, 2).toDouble(&ok);
+    if (!ok || m < 0 || m >= 60)
+        return -1;
+    double s = 0;
+    if (time.size() > 4) {
+        s = time.mid(4).toDouble(&ok);
+        if (!ok || s < 0 || s >= 60)
+            return -1;
+    }
+    return h * 3600 + m * 60 + s;
+}
+
+// The day a series was acquired: series date, then acquisition, then study.
+QDate scanDay(const DicomFile &file) {
+    for (const quint32 tag : {quint32(0x00080021), quint32(0x00080022), quint32(0x00080020)}) {
+        const QDate day = QDate::fromString(file.first(tag), "yyyyMMdd");
+        if (day.isValid())
+            return day;
+    }
+    return {};
 }
 
 }
@@ -110,19 +138,23 @@ double suvFactor(const DicomFile &file) {
     if (dose <= 0 || halfLife <= 0)
         return 0;
     const QString correction = file.first(0x00541102).toUpper();
+    if (correction.isEmpty())
+        return 0;   // Uncorrected, or not said: a guessed factor would be an SUV that isn't.
     if (correction == "ADMIN") {
         const double factor = weight * 1000 / dose;
         return std::isfinite(factor) && factor > 0 ? factor : 0;
     }
-    if (!correction.isEmpty() && correction != "START")
+    if (correction != "START")
         return 0;   // Uncorrected values decay slice by slice.
     // Corrected to the series' start: the dose as it had decayed by then.
     const double start = seconds(file.first(0x00080031)), at = seconds(injected);
     if (start < 0 || at < 0)
         return 0;
     double elapsed = start - at;
-    const QDate day = QDate::fromString(file.first(0x00080021), "yyyyMMdd");
+    const QDate day = scanDay(file);
     const QDate then = QDate::fromString(injectedDate, "yyyyMMdd");
+    if (then.isValid() && !day.isValid())
+        return 0;   // Injected on a known day, scanned on an unknown one.
     if (day.isValid() && then.isValid())
         elapsed += then.daysTo(day) * 86400.0;
     else if (elapsed < 0)
@@ -139,12 +171,15 @@ QStringList listFiles(const QStringList &paths, bool recursive) {
     QStringList files;
     for (const auto &path : paths) {
         const QFileInfo info(path);
+        // A symlink is not followed, into a folder or as a file: either can
+        // point outside what was opened, and a cycle never ends.
+        if (info.isSymLink())
+            continue;
         if (info.isFile()) {
             files << info.absoluteFilePath();
         } else if (info.isDir()) {
-            QDirIterator it(path, QDir::Files | QDir::NoDotAndDotDot,
-                            recursive ? QDirIterator::Subdirectories | QDirIterator::FollowSymlinks
-                                      : QDirIterator::NoIteratorFlags);
+            QDirIterator it(path, QDir::Files | QDir::NoSymLinks | QDir::NoDotAndDotDot,
+                            recursive ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags);
             while (it.hasNext())
                 files << it.next();
         }
@@ -152,6 +187,71 @@ QStringList listFiles(const QStringList &paths, bool recursive) {
     std::sort(files.begin(), files.end());
     files.removeDuplicates();
     return files;
+}
+
+// Spacing, orientation, uptake, and the frame rate are taken from the
+// first file that has them. Directory order is not instance order, so the
+// file seen first often lacks what a later one carries.
+void fillGaps(Series &s, const DicomFile &file) {
+    if (s.modality == "PT" && s.suv == 0)
+        s.suv = suvFactor(file);
+    if (!s.hasSpacing) {
+        auto spacing = file.numbers(file.find(Tag::PixelSpacing, 0));
+        if (spacing.size() < 2)
+            spacing = file.numbers(Tag::ImagerPixelSpacing);
+        if (places(spacing, 2) && spacing[0] >= Nanometre && spacing[1] >= Nanometre) {
+            s.hasSpacing = true;
+            s.spacing[0] = spacing[0];
+            s.spacing[1] = spacing[1];
+        }
+    }
+    if (s.thickness <= 0) {
+        const auto thickness = file.numbers(file.find(Tag::SliceThickness, 0));
+        if (places(thickness, 1))
+            s.thickness = thickness.first();
+    }
+    if (!s.hasOrientation) {
+        const auto orientation = file.numbers(file.find(Tag::ImageOrientation, 0));
+        if (finite(orientation, 6)) {
+            const double *row = orientation.constData(), *column = row + 3;
+            if (std::abs(dot(row, row) - 1) < 0.02 && std::abs(dot(column, column) - 1) < 0.02 && std::abs(dot(row, column)) < 0.02) {
+                s.hasOrientation = true;
+                for (int i = 0; i < 6; ++i)
+                    s.orientation[i] = orientation[i];
+            }
+        }
+    }
+    if (s.frameRate <= 0) {
+        if (const double rate = file.number(Tag::RecommendedFrameRate); rate > 0 && std::isfinite(rate))
+            s.frameRate = rate;
+        else if (const double cine = file.number(Tag::CineRate); cine > 0 && std::isfinite(cine))
+            s.frameRate = cine;
+        else if (const double ms = file.number(Tag::FrameTime); ms > 0 && std::isfinite(1000.0 / ms))
+            s.frameRate = 1000.0 / ms;
+    }
+    if (s.regions.isEmpty()) {
+        if (const DicomElement *regions = file.element(Tag::UltrasoundRegions))
+            for (const auto &item : regions->items) {
+                auto value = [&](quint32 tag) {
+                    for (const auto &e : item)
+                        if (e.tag == tag)
+                            return file.numbers(&e).value(0, -1);
+                    return -1.0;
+                };
+                if (value(Tag::PhysicalUnitsX) != 3 || value(Tag::PhysicalUnitsY) != 3)
+                    continue;
+                Region r;
+                r.x0 = toInt(value(Tag::RegionMinX), -1);
+                r.y0 = toInt(value(Tag::RegionMinY), -1);
+                r.x1 = toInt(value(Tag::RegionMaxX), -1);
+                r.y1 = toInt(value(Tag::RegionMaxY), -1);
+                r.deltaX = std::abs(value(Tag::PhysicalDeltaX)) * 10;
+                r.deltaY = std::abs(value(Tag::PhysicalDeltaY)) * 10;
+                if (std::isfinite(r.deltaX) && std::isfinite(r.deltaY) && r.deltaX > 0 && r.deltaY > 0 && r.x1 >= r.x0
+                    && r.y1 >= r.y0)
+                    s.regions << r;
+            }
+    }
 }
 
 void addFile(Scan &scan, const DicomFile &file) {
@@ -204,66 +304,13 @@ void addFile(Scan &scan, const DicomFile &file) {
         s.studyTime = file.first(Tag::StudyTime);
         s.institution = file.string(Tag::Institution);
         s.frame = file.first(0x00200052);
-        if (s.modality == "PT")
-            s.suv = suvFactor(file);
         s.transferSyntax = file.transferSyntax();
         s.color = ImageFormat::from(file).color();
-
-        auto spacing = file.numbers(file.find(Tag::PixelSpacing, 0));
-        if (spacing.size() < 2)
-            spacing = file.numbers(Tag::ImagerPixelSpacing);
-        if (places(spacing, 2) && spacing[0] >= Nanometre && spacing[1] >= Nanometre) {
-            s.hasSpacing = true;
-            s.spacing[0] = spacing[0];
-            s.spacing[1] = spacing[1];
-        }
-        const auto thickness = file.numbers(file.find(Tag::SliceThickness, 0));
-        s.thickness = places(thickness, 1) ? thickness.first() : 0;
-        // The orientation is two directions, along the rows and down the
-        // columns: each of length one, at right angles. Numbers that aren't
-        // (scanners round them, so nearly is enough) point nowhere, and a
-        // normal made from them would stretch everything measured along it.
-        const auto orientation = file.numbers(file.find(Tag::ImageOrientation, 0));
-        if (finite(orientation, 6)) {
-            const double *row = orientation.constData(), *column = row + 3;
-            if (std::abs(dot(row, row) - 1) < 0.02 && std::abs(dot(column, column) - 1) < 0.02 && std::abs(dot(row, column)) < 0.02) {
-                s.hasOrientation = true;
-                for (int i = 0; i < 6; ++i)
-                    s.orientation[i] = orientation[i];
-            }
-        }
-        if (const double rate = file.number(Tag::RecommendedFrameRate); rate > 0 && std::isfinite(rate))
-            s.frameRate = rate;
-        else if (const double cine = file.number(Tag::CineRate); cine > 0 && std::isfinite(cine))
-            s.frameRate = cine;
-        else if (const double ms = file.number(Tag::FrameTime); ms > 0 && std::isfinite(1000.0 / ms))
-            s.frameRate = 1000.0 / ms;
-        // Only areas measured in centimetres (units 3) both ways give a
-        // length; others are time, velocity, or not calibrated at all.
-        if (const DicomElement *regions = file.element(Tag::UltrasoundRegions))
-            for (const auto &item : regions->items) {
-                auto value = [&](quint32 tag) {
-                    for (const auto &e : item)
-                        if (e.tag == tag)
-                            return file.numbers(&e).value(0, -1);
-                    return -1.0;
-                };
-                if (value(Tag::PhysicalUnitsX) != 3 || value(Tag::PhysicalUnitsY) != 3)
-                    continue;
-                Region r;
-                r.x0 = toInt(value(Tag::RegionMinX), -1);
-                r.y0 = toInt(value(Tag::RegionMinY), -1);
-                r.x1 = toInt(value(Tag::RegionMaxX), -1);
-                r.y1 = toInt(value(Tag::RegionMaxY), -1);
-                r.deltaX = std::abs(value(Tag::PhysicalDeltaX)) * 10;
-                r.deltaY = std::abs(value(Tag::PhysicalDeltaY)) * 10;
-                if (std::isfinite(r.deltaX) && std::isfinite(r.deltaY) && r.deltaX > 0 && r.deltaY > 0 && r.x1 >= r.x0
-                    && r.y1 >= r.y0)
-                    s.regions << r;
-            }
         scan.series.append(s);
         it = scan.series.end() - 1;
     }
+    // The file seen first may lack what a later one of the series has.
+    fillGaps(*it, file);
 
     // As many frames as the file says, but no more than it has room for.
     const int frames = ImageFormat::from(file).frames;

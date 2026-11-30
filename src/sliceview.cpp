@@ -222,7 +222,13 @@ QString SliceView::seriesUid() const {
     if (i < 0 || i >= all.size())
         return {};
     // A series without a UID still keeps its measurements while it's open.
-    return all[i].uid.isEmpty() ? QStringLiteral("unnamed:%1:%2").arg(i).arg(all[i].slices.value(0).path) : all[i].uid;
+    // Size is part of the key: a localizer shares the diagnostic series' UID.
+    return all[i].uid.isEmpty() ? QStringLiteral("unnamed:%1:%2/%3x%4")
+                                      .arg(i)
+                                      .arg(all[i].slices.value(0).path)
+                                      .arg(all[i].columns)
+                                      .arg(all[i].rows)
+                                : all[i].storeKey();
 }
 
 QList<Measure> SliceView::measures() const {
@@ -266,7 +272,7 @@ void SliceView::press(double x, double y) {
         update();
         return;
     }
-    if (m_tool == 0)
+    if (m_tool == 0 || (m_backend && !m_backend->frameReady()))
         return;
     // A region is only boxed where a copy can black it out; the backend
     // says why when it can't.

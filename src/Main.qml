@@ -133,9 +133,27 @@ ApplicationWindow {
     }
 
     // A click sets where the planes meet, in every view of that body.
+    // A scroll in four views moves one plane. The others follow that
+    // patient point, or the crosshairs split. goThrough also emits
+    // sliceChanged, so this is held off while it runs.
+    property bool syncingPlanes: false
+    function alignPlanes(source) {
+        if (!win.quad || win.syncingPlanes || !source)
+            return
+        const point = source.crossing()
+        if (!point || point.length === 0)
+            return
+        win.syncingPlanes = true
+        for (const pane of [backend, coronal, sagittal])
+            if (pane !== source)
+                pane.goThrough(point)
+        win.syncingPlanes = false
+    }
+
     function goThroughAll(point) {
         if (!point || point.length === 0)
             return
+        win.syncingPlanes = true
         backend.goThrough(point)
         if (comparing)
             partner.goThrough(point)
@@ -143,6 +161,7 @@ ApplicationWindow {
             coronal.goThrough(point)
             sagittal.goThrough(point)
         }
+        win.syncingPlanes = false
     }
 
     function toggle3d() {
@@ -160,10 +179,12 @@ ApplicationWindow {
     Connections {
         target: win.quad ? coronal : null
         function onWindowChanged() { backend.matchWindow(coronal); sagittal.matchWindow(coronal) }
+        function onSliceChanged() { win.alignPlanes(coronal) }
     }
     Connections {
         target: win.quad ? sagittal : null
         function onWindowChanged() { backend.matchWindow(sagittal); coronal.matchWindow(sagittal) }
+        function onSliceChanged() { win.alignPlanes(sagittal) }
     }
 
     // While linked, the pane not in use follows the one that is; a series
@@ -183,6 +204,7 @@ ApplicationWindow {
                 coronal.mirror(backend, 1)
                 sagittal.mirror(backend, 2)
             }
+            win.alignPlanes(backend)
             if (!win.comparing || !win.linked)
                 return
             if (picked)
@@ -231,7 +253,7 @@ ApplicationWindow {
     Shortcut { sequence: "PgUp"; enabled: win.keys; onActivated: win.in3d ? win.inUseVolume.cutDeeper(-25) : win.inUse.step(-10) }
     Shortcut { sequence: "PgDown"; enabled: win.keys; onActivated: win.in3d ? win.inUseVolume.cutDeeper(25) : win.inUse.step(10) }
     Shortcut { sequence: "Home"; enabled: win.keys; onActivated: win.in3d ? win.inUseVolume.setCut(0) : win.inUse.sliceIndex = 0 }
-    Shortcut { sequence: "End"; enabled: win.keys && !win.in3d; onActivated: win.inUse.sliceIndex = win.inUse.sliceCount - 1 }
+    Shortcut { sequence: "End"; enabled: win.keys; onActivated: win.in3d ? win.inUseVolume.setCut(1e9) : win.inUse.sliceIndex = win.inUse.sliceCount - 1 }
     Shortcut { sequence: "Left"; enabled: win.keys; onActivated: (win.quad ? backend : win.inUse).stepSeries(-1) }
     Shortcut { sequence: "Right"; enabled: win.keys; onActivated: (win.quad ? backend : win.inUse).stepSeries(1) }
     Shortcut { sequence: "1"; enabled: win.keys; onActivated: win.inUse.preset(1) }
@@ -256,12 +278,21 @@ ApplicationWindow {
     Shortcut {
         sequences: ["Delete", "Backspace"]
         enabled: win.keys
-        onActivated: win.tool === 5 && !win.inUseView.drawing ? win.inUse.removeLastBlackout() : win.inUseView.removeLast()
+        onActivated: {
+            if (win.in3d)
+                return
+            if (win.tool === 5 && !win.inUseView.drawing)
+                win.inUse.removeLastBlackout()
+            else
+                win.inUseView.removeLast()
+        }
     }
     Shortcut {
         sequence: "Shift+Delete"
         enabled: win.keys
         onActivated: {
+            if (win.in3d && win.tool !== 5)
+                return
             if (win.tool !== 5) {
                 win.inUseView.clearMeasures()
                 return

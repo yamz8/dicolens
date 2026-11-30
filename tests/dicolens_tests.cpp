@@ -2507,6 +2507,94 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void doesNotFollowSymlinksOutOfAFolder() {
+        QTemporaryDir dir, outside;
+        QVERIFY(QDir(dir.path()).mkpath("cd"));
+        QVERIFY(write(dir.filePath("cd/real.dcm"), QByteArray("no")));
+        QVERIFY(write(outside.filePath("secret.dcm"), QByteArray("secret")));
+        QVERIFY(QFile::link(outside.filePath("secret.dcm"), dir.filePath("cd/link.dcm")));
+        QVERIFY(QFile::link(outside.path(), dir.filePath("cd/escape")));
+        const QStringList files = listFiles({dir.filePath("cd")}, true);
+        QCOMPARE(files, QStringList{dir.filePath("cd/real.dcm")});
+    }
+
+    void takesSpacingFromALaterFile() {
+        QTemporaryDir dir;
+        Writer first, second;
+        first.add(Tag::SeriesInstance, "UI", "1.2.9.5").image(2, 2, 16, 12, false)
+            .add(Tag::InstanceNumber, "IS", "1").pixels(le16({1, 2, 3, 4}));
+        second.add(Tag::SeriesInstance, "UI", "1.2.9.5").image(2, 2, 16, 12, false)
+            .add(Tag::InstanceNumber, "IS", "2").add(Tag::PixelSpacing, "DS", "0.5\\0.7")
+            .add(Tag::ImageOrientation, "DS", "1\\0\\0\\0\\1\\0").pixels(le16({5, 6, 7, 8}));
+        QVERIFY(write(dir.filePath("b"), second.file(ExplicitLE)));
+        QVERIFY(write(dir.filePath("a"), first.file(ExplicitLE)));
+        const Series series = scanFiles(listFiles({dir.path()}, true)).series.value(0);
+        QVERIFY(series.hasSpacing);
+        QCOMPARE(series.spacing[0], 0.5);
+        QCOMPARE(series.spacing[1], 0.7);
+        QVERIFY(series.hasOrientation);
+        QVERIFY(series.storeKey().contains("2x2"));
+    }
+
+    void refusesASuvWithoutACorrectionOrADay() {
+        Writer drug;
+        drug.add(0x00181072, "TM", "100000").add(0x00181074, "DS", "370000000").add(0x00181075, "DS", "6586.2");
+        Writer missing;
+        missing.add(Tag::Modality, "CS", "PT").add(0x00080031, "TM", "110000").add(0x00101030, "DS", "70")
+            .add(0x00541001, "CS", "BQML").sequence(0x00540016, {drug});
+        QCOMPARE(suvFactor(DicomFile::parse(missing.file(ExplicitLE))), 0.0);
+        Writer badTime;
+        Writer badDrug;
+        badDrug.add(0x00181072, "TM", "10xx00").add(0x00181074, "DS", "370000000").add(0x00181075, "DS", "6586.2");
+        badTime.add(Tag::Modality, "CS", "PT").add(0x00080031, "TM", "110000").add(0x00080021, "DA", "20250102")
+            .add(0x00101030, "DS", "70").add(0x00541001, "CS", "BQML").add(0x00541102, "CS", "START")
+            .sequence(0x00540016, {badDrug});
+        QCOMPARE(suvFactor(DicomFile::parse(badTime.file(ExplicitLE))), 0.0);
+        Writer overnight;
+        Writer nightDrug;
+        nightDrug.add(0x00181078, "DT", "20250101100000").add(0x00181074, "DS", "370000000").add(0x00181075, "DS", "6586.2");
+        overnight.add(Tag::Modality, "CS", "PT").add(0x00080031, "TM", "110000").add(0x00101030, "DS", "70")
+            .add(0x00541001, "CS", "BQML").add(0x00541102, "CS", "START").sequence(0x00540016, {nightDrug});
+        QCOMPARE(suvFactor(DicomFile::parse(overnight.file(ExplicitLE))), 0.0);
+    }
+
+    void keepsAnExplicitZeroSlope() {
+        QTemporaryDir dir;
+        Writer w;
+        w.image(1, 1, 16, 16, false).add(Tag::RescaleSlope, "DS", "0").add(Tag::RescaleIntercept, "DS", "40")
+            .pixels(le16({7}));
+        QVERIFY(write(dir.filePath("z.dcm"), w.file(ExplicitLE)));
+        const Frame frame = decodeFrame(DicomFile::read(dir.filePath("z.dcm")), 0);
+        QVERIFY2(frame.error.isEmpty(), qPrintable(frame.error));
+        QCOMPARE(frame.slope, 0.0);
+        QCOMPARE(frame.value(0, 0), 40.0);
+    }
+
+    void convertsPartialYbrBlackToBlack() {
+        QTemporaryDir dir;
+        Writer w;
+        w.image(1, 1, 8, 8, false, "YBR_PARTIAL").us(Tag::PlanarConfiguration, 0).pixels(QByteArray("\x10\x80\x80", 3), "OB");
+        QVERIFY(write(dir.filePath("y.dcm"), w.file(ExplicitLE)));
+        const Frame frame = decodeFrame(DicomFile::read(dir.filePath("y.dcm")), 0);
+        QVERIFY2(frame.error.isEmpty(), qPrintable(frame.error + " " + frame.detail));
+        const QColor c = frame.color.pixelColor(0, 0);
+        QCOMPARE(c.red(), 0);
+        QCOMPARE(c.green(), 0);
+        QCOMPARE(c.blue(), 0);
+    }
+
+    void doesNotTreatEveryEncapsulatedDocumentAsAPdf() {
+        Writer stl;
+        stl.add(Tag::SopClass, "UI", "1.2.840.10008.5.1.4.1.1.104.3")
+            .add(Tag::DocumentMimeType, "LO", "model/stl")
+            .add(Tag::EncapsulatedDocument, "OB", "solid name");
+        QVERIFY(!Reports::isPdf(DicomFile::parse(stl.file(ExplicitLE))));
+        Writer pdf;
+        pdf.add(Tag::SopClass, "UI", "1.2.840.10008.5.1.4.1.1.104.1")
+            .add(Tag::EncapsulatedDocument, "OB", "%PDF-1.4");
+        QVERIFY(Reports::isPdf(DicomFile::parse(pdf.file(ExplicitLE))));
+    }
 };
 
 QTEST_MAIN(DicolensTests)

@@ -256,6 +256,8 @@ public:
     // Makes every plane go through a point, and shows the one through it
     // that this view cuts, when it's in the given frame of reference.
     Q_INVOKABLE bool goThrough(const QVariantList &point);
+    // Where the planes meet, as goThrough takes it, or empty when they don't.
+    Q_INVOKABLE QVariantList crossing() const;
     // Tilts the cut by some degrees about the picture's up-down axis (0)
     // or its left-right one (1), making it oblique.
     Q_INVOKABLE void tilt(int axis, double degrees);

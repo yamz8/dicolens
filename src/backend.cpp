@@ -424,6 +424,7 @@ void Backend::showSlice() {
         m_shown = Frame();
     }
     // Until the slice arrives, the last picture stays up rather than a gap.
+    // A measurement is refused meanwhile: it would be kept on the new slice.
     repaint();
 }
 

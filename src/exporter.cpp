@@ -12,6 +12,7 @@
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QUrl>
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -153,11 +154,23 @@ void Exporter::saveVideo(const QString &path, const Video &v) {
                         image = QImage(first.size(), QImage::Format_RGB32);
                         image.fill(Qt::black);
                     }
-                    ffmpeg.write(reinterpret_cast<const char *>(image.constBits()), image.sizeInBytes());
-                    ffmpeg.waitForBytesWritten(-1);
+                    const qint64 wrote = ffmpeg.write(reinterpret_cast<const char *>(image.constBits()), image.sizeInBytes());
+                    if (wrote < 0 || !ffmpeg.waitForBytesWritten(30000)) {
+                        error = QStringLiteral("ffmpeg stopped reading");
+                        ffmpeg.kill();
+                        ffmpeg.waitForFinished(1000);
+                        break;
+                    }
                 }
-                ffmpeg.closeWriteChannel();
-                ffmpeg.waitForFinished(-1);
+                if (error.isEmpty()) {
+                    ffmpeg.closeWriteChannel();
+                    const int encodeMs = std::max(120000, v.recipe.count * 2000);
+                    if (!ffmpeg.waitForFinished(encodeMs)) {
+                        ffmpeg.kill();
+                        ffmpeg.waitForFinished(1000);
+                        error = QStringLiteral("ffmpeg took too long");
+                    }
+                }
                 if (ffmpeg.exitStatus() != QProcess::NormalExit || ffmpeg.exitCode() != 0)
                     error = QString::fromUtf8(ffmpeg.readAllStandardError()).trimmed().section('\n', -1);
             }

@@ -68,6 +68,10 @@ struct Series {
     QStringList edgeLabels() const;
     // Width over height of one pixel on screen.
     double pixelAspect() const { return hasSpacing && spacing[0] > 0 ? spacing[1] / spacing[0] : 1.0; }
+    // What measurements and blackouts are kept under. A localizer often
+    // shares a Series Instance UID with the diagnostic series and differs
+    // only in size, and those are separate series here.
+    QString storeKey() const;
 };
 
 struct Scan {
@@ -80,7 +84,8 @@ struct Scan {
     QStringList unreadable;   // DICOM files that couldn't be read, with the reason.
 };
 
-// Files under the paths, recursing into folders, hidden files left out.
+// Files under the paths, recursing into folders. Hidden files and symlinks
+// are left out: a link can point outside the folder that was opened.
 QStringList listFiles(const QStringList &paths, bool recursive);
 
 // Reads every file's header and groups them into series, each sorted

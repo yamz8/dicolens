@@ -454,8 +454,10 @@ void FrameCache::startVideo(int series) {
                 Frame frame;
                 if (keep < slices.size() && slice.frame >= keep)
                     frame.error = QT_TRANSLATE_NOOP("dicolens", "This video is too long to keep in memory, so only its start is shown");
+                else if (slice.frame < 0 || slice.frame >= decoded.size() || decoded[slice.frame].isNull())
+                    frame.error = QT_TRANSLATE_NOOP("dicolens", "This file can't be read");
                 else
-                    frame = decoded.value(std::min<int>(slice.frame, decoded.size() - 1));
+                    frame = decoded[slice.frame];
                 frames << frame;
             }
         }

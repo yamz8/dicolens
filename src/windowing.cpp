@@ -33,16 +33,21 @@ const char *Windowing::presetName() const {
 void Windowing::forget() {
     m_series.clear();
     m_seriesFile.clear();
+    m_adjustedSeries.clear();
     m_set = false;
+    m_adjusted = false;
 }
 
 void Windowing::enter(int from, int to, bool pet) {
-    if (from >= 0 && m_set)
+    if (from >= 0 && m_set) {
         m_series.insert(from, m_now);
+        m_adjustedSeries.insert(from, m_adjusted);
+    }
     m_undo.clear();
     m_redo.clear();
     emit historyChanged();
     m_set = m_series.contains(to);
+    m_adjusted = m_adjustedSeries.value(to, false);
     if (m_set) {
         m_now = m_series.value(to);
         m_file = m_seriesFile.value(to);
@@ -52,13 +57,21 @@ void Windowing::enter(int from, int to, bool pet) {
 }
 
 void Windowing::seen(int series, double center, double width) {
-    if (m_set)
-        return;
-    m_file = {center, width, false};
+    m_file = {center, width, m_now.inverted};
     m_seriesFile.insert(series, m_file);
+    if (!m_set) {
+        m_now.center = center;
+        m_now.width = width;
+        m_set = true;
+        m_adjusted = false;
+        emit changed();
+        return;
+    }
+    // 0 goes back to this slice's window, even after the user has set one.
+    if (m_adjusted || (m_now.center == center && m_now.width == width))
+        return;
     m_now.center = center;
     m_now.width = width;
-    m_set = true;
     emit changed();
 }
 
@@ -74,6 +87,7 @@ void Windowing::apply(const State &state) {
     m_now = state;
     m_now.width = std::max(1.0, state.width);
     m_set = true;
+    m_adjusted = true;
     emit changed();
 }
 
@@ -104,6 +118,8 @@ void Windowing::fileWindow() {
         return;
     push();
     apply({m_file.center, m_file.width, m_now.inverted});
+    // Back to following each slice's own window.
+    m_adjusted = false;
 }
 
 void Windowing::set(double center, double width) {
@@ -150,6 +166,7 @@ void Windowing::match(const Windowing &other) {
     m_now = other.m_now;
     m_colorMap = other.m_colorMap;
     m_file = other.m_file;
+    m_adjusted = other.m_adjusted;
     m_set = true;
     emit changed();
 }

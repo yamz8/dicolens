@@ -26,6 +26,7 @@ class AnonymousCopy : public QObject {
     Q_PROPERTY(bool shown READ shown NOTIFY changed)
     Q_PROPERTY(Stage stage READ stage NOTIFY changed)
     Q_PROPERTY(bool keepDescriptions READ keepDescriptions WRITE setKeepDescriptions NOTIFY changed)
+    Q_PROPERTY(bool dropDates READ dropDates WRITE setDropDates NOTIFY changed)
     Q_PROPERTY(bool canSave READ canSave NOTIFY changed)
     Q_PROPERTY(int files READ files NOTIFY changed)
     Q_PROPERTY(QVariantList removed READ removed NOTIFY changed)
@@ -63,8 +64,10 @@ public:
     bool shown() const { return m_shown; }
     Stage stage() const { return m_stage; }
     bool keepDescriptions() const { return m_options.keepDescriptions; }
+    bool dropDates() const { return m_options.dropDates; }
     // Works the plan out again: what it says depends on it.
     void setKeepDescriptions(bool keep);
+    void setDropDates(bool drop);
     // Only a plan that's ready, with something in it to copy, can be saved.
     bool canSave() const { return m_picker && m_stage == Planned && m_result.written > 0; }
 

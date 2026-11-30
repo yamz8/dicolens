@@ -111,7 +111,9 @@ Lut makeLut(const VoxelGrid &grid, const View3D &view, double stepMm) {
     const bool windowed = view.look == Look::Surface;
     const double bottom = view.center - view.width / 2;
     for (int bin = 0; bin < Lut::Bins; ++bin) {
-        double v = grid.value((bin + 0.5) * 16) - view.shift;
+        // A surface's shift is already in the window centre. Subtracting
+        // it here as well moved the threshold twice as far as the drag.
+        double v = grid.value((bin + 0.5) * 16) - (windowed ? 0 : view.shift);
         if (windowed)
             v = (v - bottom) / std::max(1e-9, view.width);
         float c[4] = {0, 0, 0, 0};
@@ -664,7 +666,12 @@ int fusionPartner(const QList<Series> &all, int index) {
         const bool wanted = pet ? (o.modality == "CT" || o.modality == "MR") : o.modality == "PT";
         if (i == index || !wanted || o.color || o.slices.size() < 2)
             continue;
-        const bool sameFrame = !s.frame.isEmpty() && s.frame == o.frame;
+        // Different frames of reference are not the same patient space.
+        // An empty one can still fall back to the same study.
+        const bool framesKnown = !s.frame.isEmpty() && !o.frame.isEmpty();
+        if (framesKnown && s.frame != o.frame)
+            continue;
+        const bool sameFrame = framesKnown && s.frame == o.frame;
         const bool sameStudy = !s.studyUid.isEmpty() && s.studyUid == o.studyUid && s.patientId == o.patientId;
         if (!sameFrame && !sameStudy)
             continue;

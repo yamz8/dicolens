@@ -27,8 +27,25 @@ MeasureValues measureValues(const Measure &m, const MeasureScale &scale, const F
         if (box.width() <= 0 || box.height() <= 0)
             return v;
         const double cx = box.center().x(), cy = box.center().y(), rx = box.width() / 2, ry = box.height() / 2;
-        double across, down;
-        v.millimetres = scale.at(cx, cy, across, down);
+        double across = 1, down = 1;
+        if (scale.even) {
+            v.millimetres = scale.at(cx, cy, across, down);
+        } else {
+            // The centre being calibrated isn't enough: the ellipse can
+            // stick out of the region the scanner measured.
+            const QPointF corners[4] = {box.topLeft(), box.topRight(), box.bottomLeft(), box.bottomRight()};
+            for (const Region &r : scale.regions) {
+                bool all = true;
+                for (const QPointF &c : corners)
+                    all = all && r.contains(c.x(), c.y());
+                if (!all)
+                    continue;
+                v.millimetres = true;
+                across = r.deltaX;
+                down = r.deltaY;
+                break;
+            }
+        }
         v.area = M_PI * rx * ry * (v.millimetres ? across * down : 1);
         v.valid = true;
         if (!frame || frame->isNull() || frame->isColor() || !frame->error.isEmpty())
@@ -59,12 +76,31 @@ MeasureValues measureValues(const Measure &m, const MeasureScale &scale, const F
     }
     if (m.kind == 3 || m.kind == 4) {
         // Pixels needn't be square: the angle is the one in the body.
+        // On ultrasound, only an angle whose ends lie in one calibrated
+        // area has a length to scale by; otherwise it's the pixel angle.
+        double ax = scale.aspect, ay = 1;
+        if (!scale.even) {
+            const QPointF ends[4] = {m.a, m.b, m.c, m.d};
+            const int n = m.kind == 3 ? 3 : 4;
+            const Region *region = nullptr;
+            for (const Region &r : scale.regions) {
+                bool all = true;
+                for (int i = 0; i < n; ++i)
+                    all = all && r.contains(ends[i].x(), ends[i].y());
+                if (all) {
+                    region = &r;
+                    break;
+                }
+            }
+            ax = region ? region->deltaX : 1;
+            ay = region ? region->deltaY : 1;
+        }
         const QPointF u = m.kind == 3 ? m.a - m.b : m.b - m.a, w = m.kind == 3 ? m.c - m.b : m.d - m.c;
-        const double ux = u.x() * scale.aspect, wx = w.x() * scale.aspect;
-        const double lu = std::hypot(ux, u.y()), lw = std::hypot(wx, w.y());
+        const double ux = u.x() * ax, wx = w.x() * ax, uy = u.y() * ay, wy = w.y() * ay;
+        const double lu = std::hypot(ux, uy), lw = std::hypot(wx, wy);
         if (lu < 1e-9 || lw < 1e-9)
             return v;
-        double cosine = std::clamp((ux * wx + u.y() * w.y()) / (lu * lw), -1.0, 1.0);
+        double cosine = std::clamp((ux * wx + uy * wy) / (lu * lw), -1.0, 1.0);
         // Between two lines, whichever way each was drawn: at most 90°.
         if (m.kind == 4)
             cosine = std::abs(cosine);

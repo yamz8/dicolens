@@ -52,6 +52,7 @@ Rectangle {
         [qsTr("In 3D"), [["D", qsTr("The series in 3D, and back")], [qsTr("Drag"), qsTr("Turn it")],
                          [qsTr("Ctrl+drag"), qsTr("Show more or less of it")],
                          [qsTr("Wheel") + "  ↑ ↓", qsTr("Cut into it from the front")],
+                         ["Home End", qsTr("The front / the back")],
                          ["B", qsTr("Bone, vessels, skin, lungs, MIP")],
                          ["V", qsTr("From the front, the side, the back, above")],
                          ["Space", qsTr("Spin it")]]],

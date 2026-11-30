@@ -322,5 +322,13 @@
   "%Ln reports would be left out, as their text names the patient.": { "one": "%Ln report would be left out, as its text names the patient.", "other": "%Ln reports would be left out, as their text names the patient." },
   "%Ln annotation files would be left out, as their text can name the patient.": { "one": "%Ln annotation file would be left out, as its text can name the patient.", "other": "%Ln annotation files would be left out, as their text can name the patient." },
   "%Ln regions will be blacked out, each in every image of its series.": { "one": "%Ln region will be blacked out, in every image of its series.", "other": "%Ln regions will be blacked out, each in every image of its series." },
-  "%Ln regions blacked out": { "one": "%Ln region blacked out", "other": "%Ln regions blacked out" }
+  "%Ln regions blacked out": { "one": "%Ln region blacked out", "other": "%Ln regions blacked out" },
+  "There's nowhere private to unpack the zip file": "There's nowhere private to unpack the zip file",
+  "Unpacking the zip file took too long": "Unpacking the zip file took too long",
+  "The zip file is too large to unpack": "The zip file is too large to unpack",
+  "The image is too large to copy": "The image is too large to copy",
+  "The front / the back": "The front / the back",
+  "Remove the dates": "Remove the dates",
+  "Off, the study's dates stay, which reading a series over time needs. On, they go too: a study date plus an age in days is the birth date.": "Off, the study's dates stay, which reading a series over time needs. On, they go too: a study date plus an age in days is the birth date.",
+  "Ethnic group, smoking, pregnancy, and the last menstrual date stay with age, sex, size, and weight. An age in days plus the study date is the birth date.": "Ethnic group, smoking, pregnancy, and the last menstrual date stay with age, sex, size, and weight. An age in days plus the study date is the birth date."
 }

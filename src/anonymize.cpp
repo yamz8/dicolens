@@ -102,8 +102,9 @@ Action actionFor(const Row &row, quint32 tag, const Anonymize::Options &options)
     QByteArray code = row.action[Basic];
     // An option's requirement overrides the profile's (PS3.15 E.1.1): the
     // two this applies always, in the table's order.
-    for (const Column option : {Characteristics, FullDates})
-        if (!row.action[option].isEmpty())
+    const Column optionsApplied[] = {Characteristics, options.dropDates ? Columns : FullDates};
+    for (const Column option : optionsApplied)
+        if (option < Columns && !row.action[option].isEmpty())
             code = row.action[option];
     // "Clean" asks for a text of similar meaning known to say nothing of
     // the patient, which takes someone reading it. What the profile does
@@ -133,7 +134,13 @@ Action actionFor(const Row &row, quint32 tag, const Anonymize::Options &options)
 // patient's dates in other calendars, the physician who asked by their
 // codes, and the original values kept encrypted, which this copy has none of.
 const QSet<quint32> &alsoRemoved() {
-    static const QSet<quint32> tags{0x00080051, 0x00100024, 0x00100033, 0x00100034, 0x00321031, 0x04000500};
+    static const QSet<quint32> tags{
+        0x00080051, 0x00100024, 0x00100033, 0x00100034, 0x00321031, 0x04000500,
+        // URLs the confidentiality table doesn't name. A WADO path is the
+        // original study's UID, which a UI replacement does not touch.
+        0x00081190, 0x0040E010, 0x00404073, 0x00287FE0, 0x0040E025, 0x00080407, 0x00080408, 0x00080409, 0x0008040A,
+        0x0008040B,
+    };
     return tags;
 }
 
@@ -338,7 +345,7 @@ struct Cleaner {
                 out << e;
                 continue;
             }
-            if (unreadSequence(e) || alsoRemoved().contains(e.tag) || group == 0x0000) {
+            if (unreadSequence(e) || alsoRemoved().contains(e.tag) || group == 0x0000 || vrOf(e) == "UR") {
                 changes.removed.insert(e.tag);
                 continue;
             }
@@ -505,8 +512,9 @@ QList<QList<DicomElement>> methodCodes(const Anonymize::Options &options) {
     QList<QList<DicomElement>> codes;
     if (!options.keepDescriptions)
         codes << code("113100", "Basic Application Confidentiality Profile");
-    codes << code("113106", "Retain Longitudinal Temporal Information Full Dates Option")
-          << code("113108", "Retain Patient Characteristics Option");
+    if (!options.dropDates)
+        codes << code("113106", "Retain Longitudinal Temporal Information Full Dates Option");
+    codes << code("113108", "Retain Patient Characteristics Option");
     return codes;
 }
 
@@ -746,6 +754,19 @@ void addBirthDate(Anonymize::Session &session, const QString &value) {
         return;
     const QString y = digits.left(4), m = digits.mid(4, 2), d = digits.mid(6, 2);
     add(session, digits, Identifier::Kind::BirthDate);
+    static const char *shortMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static const char *longMonths[] = {"January", "February", "March", "April", "May", "June", "July", "August",
+                                       "September", "October", "November", "December"};
+    bool monthOk = false;
+    const int month = m.toInt(&monthOk);
+    if (monthOk && month >= 1 && month <= 12) {
+        const QString mon = QString::fromLatin1(shortMonths[month - 1]);
+        const QString monthName = QString::fromLatin1(longMonths[month - 1]);
+        const QString dayText = d.startsWith('0') ? d.mid(1) : d;
+        for (const QString &form : {dayText + " " + mon + " " + y, d + " " + mon + " " + y, d + mon + y,
+                                    mon + " " + dayText + " " + y, monthName + " " + dayText + ", " + y})
+            add(session, form, Identifier::Kind::BirthDate);
+    }
     for (const char separator : {'-', '.', '/'}) {
         const QChar s(separator);
         for (const QString &form : {y + s + m + s + d, d + s + m + s + y, m + s + d + s + y})
@@ -976,6 +997,16 @@ void look(const DicomFile &copy, const QList<DicomElement> &elements, const Anon
                 }
             if (madeOf(text, "0123456789. \\"))
                 continue;
+        } else if (!bytes) {
+            // A URL or a description can still spell a UID the UI tags no longer have.
+            for (const QString &uid : session.sourceUids) {
+                if (uid.size() >= 8 && text.contains(uid)) {
+                    fail(uid, QT_TRANSLATE_NOOP("dicolens", "one of the original's UIDs"));
+                    break;
+                }
+            }
+            if (failures.size() >= 20)
+                return;
         }
         for (const Identifier &id : session.identifiers) {
             const bool number = id.match == Identifier::Match::Number || id.match == Identifier::Match::Squeezed;
@@ -1094,10 +1125,21 @@ bool process(const DicomFile &file, const QString &path, Anonymize::Session &ses
     out.append(meta);
     writeElements(out, elements, explicitVr, file, picture, true);
 
+    if (!planned && file.hasPixelData() && !file.encapsulated() && file.pixelLength() > 0xFFFFFFFE)
+        return fail(QT_TRANSLATE_NOOP("dicolens", "The image is too large to copy"));
+    if (picture.redrawn.size() > 0xFFFFFFFE)
+        return fail(QT_TRANSLATE_NOOP("dicolens", "The image is too large to copy"));
+
     // The copy is read back as anything else would read it, and looked
     // through for what the sources said of the patient. Until it has
-    // passed it isn't under its own name.
-    const QString unchecked = path + ".unchecked";
+    // passed it isn't under its own name, and not beside the copies: a
+    // crash would otherwise leave an unchecked file in the folder.
+    QString unchecked;
+    if (!planned) {
+        const QString partial = QFileInfo(path).dir().absoluteFilePath(".partial");
+        QDir().mkpath(partial);
+        unchecked = partial + "/" + QFileInfo(path).fileName();
+    }
     DicomFile copy;
     if (planned) {
         copy = DicomFile::parse(out);
@@ -1120,8 +1162,10 @@ bool process(const DicomFile &file, const QString &path, Anonymize::Session &ses
             QFile::remove(unchecked);
         else if (!QFile::rename(unchecked, path)) {
             QFile::remove(unchecked);
+            QDir(QFileInfo(unchecked).absolutePath()).removeRecursively();
             return fail(QT_TRANSLATE_NOOP("dicolens", "The copy couldn't be written"));
         }
+        QDir(QFileInfo(unchecked).absolutePath()).removeRecursively();
     }
     if (!copy.isValid())
         return fail(QStringLiteral("The copy couldn't be read back"));
@@ -1261,6 +1305,9 @@ Anonymize::Result run(const Scan &scan, const QString *folder, const Anonymize::
             ++result.showDetailsIn[job.series];
         }
     }
+    if (!root.isEmpty())
+        for (const Job &job : jobs)
+            QDir(QFileInfo(job.to).absolutePath() + "/.partial").removeRecursively();
     result.summary = tally.summary();
     return result;
 }
@@ -1283,8 +1330,11 @@ QStringList method(const Options &options) {
              << QStringLiteral("Study Description, Series Description, Protocol Name kept as is");
     else
         said << QStringLiteral("DICOM PS3.15 %1 Basic Application Confidentiality Profile").arg(edition());
-    said << QStringLiteral("Retain Longitudinal Temporal Information Full Dates Option")
-         << QStringLiteral("Retain Patient Characteristics Option, free text removed")
+    if (!options.dropDates)
+        said << QStringLiteral("Retain Longitudinal Temporal Information Full Dates Option");
+    else
+        said << QStringLiteral("Dates removed");
+    said << QStringLiteral("Retain Patient Characteristics Option, free text removed")
          << QStringLiteral("Private attributes removed; UIDs replaced");
     for (QString &value : said)
         value.truncate(64);
@@ -1344,11 +1394,16 @@ bool mayShowDetails(const DicomFile &file) {
     const QString burned = file.first(0x00280301).toUpper();
     if (burned == "YES")
         return true;
-    if (burned == "NO")
-        return false;
-    static const QSet<QString> modalities{"US", "SC", "XC", "OT", "ES", "GM", "SM", "DOC", "IVUS"};
-    return modalities.contains(file.first(Tag::Modality))
-           || file.first(Tag::SopClass).startsWith("1.2.840.10008.5.1.4.1.1.7");
+    // These commonly burn a name into the picture, and the tag that says
+    // they don't is often wrong. A box drawn later is not proof it covered it.
+    static const QSet<QString> modalities{"US", "SC", "XC", "OT", "ES", "GM", "SM", "DOC", "IVUS", "XA", "RF",
+                                          "CR", "DX", "OP", "OPT", "OPM"};
+    if (modalities.contains(file.first(Tag::Modality))
+        || file.first(Tag::SopClass).startsWith("1.2.840.10008.5.1.4.1.1.7")
+        || file.first(Tag::SopClass).startsWith("1.2.840.10008.5.1.4.1.1.77")
+        || isVideo(file.transferSyntax()))
+        return true;
+    return false;
 }
 
 bool write(const DicomFile &file, const QString &path, Session &session, QString *error, const Options &options,

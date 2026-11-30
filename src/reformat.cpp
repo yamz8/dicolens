@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -596,15 +597,26 @@ Frame resample(const Volume &volume, const Oblique &oblique, int index, const QV
     out.intercept = low;
 
     // A voxel's value, in between them weighed by how near each is.
+    // Outside the volume is not a value: a slab must not count it.
+    // Padding isn't mixed with tissue; the nearest voxel is taken whole.
     auto sample = [&](const double *v) {
         if (v[0] < -0.5 || v[1] < -0.5 || v[2] < -0.5 || v[0] > columns - 0.5 || v[1] > rows - 0.5 || v[2] > depth - 0.5)
-            return low;
+            return std::numeric_limits<double>::quiet_NaN();
         const double x = std::clamp(v[0], 0.0, columns - 1.0), y = std::clamp(v[1], 0.0, rows - 1.0),
                      z = std::clamp(v[2], 0.0, depth - 1.0);
         const int x0 = std::min(int(x), columns - 1), y0 = std::min(int(y), rows - 1), z0 = std::min(int(z), depth - 1);
         const int x1 = std::min(x0 + 1, columns - 1), y1 = std::min(y0 + 1, rows - 1), z1 = std::min(z0 + 1, depth - 1);
         const double fx = x - x0, fy = y - y0, fz = z - z0;
         auto at = [&](int k, int j, int i) { return slices[k].value(i, j); };
+        auto pad = [&](int k, int j, int i) {
+            return slices[k].hasPadding && slices[k].stored(i, j) == slices[k].padding;
+        };
+        const bool padded = pad(z0, y0, x0) || pad(z0, y0, x1) || pad(z0, y1, x0) || pad(z0, y1, x1) || pad(z1, y0, x0)
+                            || pad(z1, y0, x1) || pad(z1, y1, x0) || pad(z1, y1, x1);
+        if (padded) {
+            const int k = fz < 0.5 ? z0 : z1, j = fy < 0.5 ? y0 : y1, i = fx < 0.5 ? x0 : x1;
+            return at(k, j, i);
+        }
         const double a = at(z0, y0, x0) * (1 - fx) + at(z0, y0, x1) * fx;
         const double b = at(z0, y1, x0) * (1 - fx) + at(z0, y1, x1) * fx;
         const double c = at(z1, y0, x0) * (1 - fx) + at(z1, y0, x1) * fx;
@@ -617,15 +629,16 @@ Frame resample(const Volume &volume, const Oblique &oblique, int index, const QV
     // reach the point has low there, as outside the volume does.
     auto leaning = [&](const double *v) {
         if (v[0] < -0.5 || v[1] < -0.5 || v[2] < -0.5 || v[0] > columns - 0.5 || v[1] > rows - 0.5 || v[2] > depth - 0.5)
-            return low;
+            return std::numeric_limits<double>::quiet_NaN();
         const double z = std::clamp(v[2], 0.0, depth - 1.0);
         const int z0 = std::min(int(z), depth - 1), z1 = std::min(z0 + 1, depth - 1);
         const double fz = z - z0;
         auto layer = [&](int k) {
             const Frame &f = slices[k];
             double stored;
-            return sampleSlice(f, v[0] - volume.shift[k].x(), v[1] - volume.shift[k].y(), stored) ? stored * f.slope + f.intercept
-                                                                                                    : low;
+            return sampleSlice(f, v[0] - volume.shift[k].x(), v[1] - volume.shift[k].y(), stored)
+                       ? stored * f.slope + f.intercept
+                       : std::numeric_limits<double>::quiet_NaN();
         };
         const double a = layer(z0);
         return fz > 0 ? a * (1 - fz) + layer(z1) * fz : a;
@@ -647,13 +660,16 @@ Frame resample(const Volume &volume, const Oblique &oblique, int index, const QV
     auto fill = [&](const auto &at) {
         for (int y = 0; y < out.height; ++y)
             for (int x = 0; x < out.width; ++x) {
-                double pick = 0;
+                double pick = low;
+                int reached = 0;
                 for (int k = first; k <= last; ++k) {
                     double v[3];
                     for (int a = 0; a < 3; ++a)
                         v[a] = origin[a] + x * across[a] + y * down[a] + k * deeper[a];
                     const double value = at(v);
-                    if (k == first)
+                    if (!std::isfinite(value))
+                        continue;
+                    if (reached++ == 0)
                         pick = value;
                     else if (projection == Projection::Max)
                         pick = std::max(pick, value);
@@ -662,8 +678,8 @@ Frame resample(const Volume &volume, const Oblique &oblique, int index, const QV
                     else
                         pick += value;
                 }
-                if (projection == Projection::Mean)
-                    pick /= last - first + 1;
+                if (reached > 0 && projection == Projection::Mean)
+                    pick /= reached;
                 out.mono[y * out.width + x] = quint16(std::clamp(std::lround((pick - low) / slope), 0L, 65535L));
             }
     };
