@@ -37,7 +37,20 @@ jobs:
     outputs:
       locales: ${{ steps.pending.outputs.locales }}
       sha: ${{ steps.pending.outputs.sha }}
+      muse: ${{ steps.muse.outputs.ready }}
     steps:
+      - name: Check for the Muse key
+        # Without the key there is nothing to translate with, so the sync stops here quietly and starts again once the secret is added.
+        id: muse
+        env:
+          MUSE_API_KEY: ${{ secrets.MUSE_API_KEY }}
+        run: |
+          if [ -n "$MUSE_API_KEY" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No MUSE_API_KEY secret, so translations are skipped. Add the secret to turn them back on."
+          fi
       - uses: actions/checkout@v4
         with:
           ref: main
@@ -50,7 +63,7 @@ jobs:
 
   translate:
     needs: prepare
-    if: needs.prepare.outputs.locales != '[]'
+    if: needs.prepare.outputs.muse == 'true' && needs.prepare.outputs.locales != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -119,7 +132,7 @@ jobs:
   collect:
     needs: [prepare, translate]
     # Keep the languages that finished even when another runner failed.
-    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.locales != '[]' }}
+    if: ${{ always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.muse == 'true' && needs.prepare.outputs.locales != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
