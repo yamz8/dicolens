@@ -29,8 +29,14 @@ jobs:
       - name: Install the package's dependencies, and clang with its sanitizers
         # As the tests do: the PKGBUILD in omarchy-pkgs is the one list of what the app needs. libFuzzer and the sanitizer runtimes come with compiler-rt.
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
+          # Until the package is in omarchy-pkgs, the list below stands in for its PKGBUILD.
+          if curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"; then
+            source "$RUNNER_TEMP/PKGBUILD"
+          else
+            depends=(qt6-base qt6-declarative qt6-svg qt6-wayland zlib libarchive ffmpeg hicolor-icon-theme)
+            makedepends=(cmake)
+            checkdepends=()
+          fi
           deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
           pacman -S --noconfirm --needed base-devel cmake dbus clang compiler-rt llvm "${deps[@]%%[<>=]*}"
 
